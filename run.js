@@ -124,7 +124,8 @@ async function main() {
   }
   if (!browser) throw new Error('no browser launched');
   RESULT.browser = launchedWith;
-  log('launched', launchedWith, await browser.version().catch(() => ''));
+  let bv = ''; try { bv = await Promise.resolve(browser.version()); } catch (e) {}
+  log('launched', launchedWith, bv);
 
   const ctx = await browser.newContext({
     viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId: 'America/New_York',
