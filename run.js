@@ -92,12 +92,22 @@ async function pollCode(duck, timeoutMs = 180000) {
 
 async function main() {
   // exit IP info
-  for (const u of ['https://api.ipify.org?format=json', 'https://ifconfig.co/json']) {
-    try {
-      const r = await getJson(u, {}, 10000);
-      if (r.status === 200) { RESULT.exitIp = r.json; log('exit ip', JSON.stringify(r.json).slice(0, 200)); break; }
-    } catch (e) { log('ip err', u, e.message); }
+  let geo = null;
+  try {
+    const g = await getJson('https://ipinfo.io/json', {}, 10000);
+    if (g.status === 200 && g.json && g.json.ip) { geo = g.json; RESULT.exitIp = g.json; log('exit ip', JSON.stringify(g.json).slice(0, 240)); }
+  } catch (e) { log('ipinfo err', e.message); }
+  if (!RESULT.exitIp) {
+    for (const u of ['https://api.ipify.org?format=json', 'https://ifconfig.co/json']) {
+      try {
+        const r = await getJson(u, {}, 10000);
+        if (r.status === 200) { RESULT.exitIp = r.json; log('exit ip', JSON.stringify(r.json).slice(0, 200)); break; }
+      } catch (e) { log('ip err', u, e.message); }
+    }
   }
+  const tzId = (geo && geo.timezone) ? geo.timezone : 'America/New_York';
+  const loc = (geo && geo.country === 'US') ? 'en-US' : 'en-US';
+  log('tz', tzId, 'locale', loc);
 
   const duck = await duckCreate();
   RESULT.account = duck;
@@ -110,7 +120,7 @@ async function main() {
     ({ chromium } = require(gp + '/playwright'));
   }
 
-  const launchArgs = ['--disable-blink-features=AutomationControlled', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--window-size=1440,900'];
+  const launchArgs = ['--disable-blink-features=AutomationControlled', '--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl', '--window-size=1440,900'];
   let browser = null, launchedWith = '';
   const tries = [
     ['channel:chrome-headed', { channel: 'chrome', headless: false, args: launchArgs }],
@@ -127,10 +137,15 @@ async function main() {
   let bv = ''; try { bv = await Promise.resolve(browser.version()); } catch (e) {}
   log('launched', launchedWith, bv);
 
-  const ctx = await browser.newContext({
-    viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId: 'America/New_York',
-    extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
-  });
+  let ctx;
+  try {
+    ctx = await browser.newContext({
+      viewport: { width: 1440, height: 900 }, locale: loc, timezoneId: tzId,
+      extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
+    });
+  } catch (e) {
+    ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId: 'America/New_York', extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' } });
+  }
   await ctx.addInitScript(() => {
     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
     Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
@@ -140,11 +155,12 @@ async function main() {
   const net = [];
   page.on('response', async r => {
     const u = r.url();
-    if (/login\/email|graphql|challenges\.cloudflare\.com\/turnstile/.test(u)) {
+    if (/login\/email|graphql|challenges\.cloudflare\.com/.test(u)) {
       let body = '';
       try { body = await r.text(); } catch (e) {}
-      net.push({ url: u.slice(0, 200), status: r.status(), body: body.slice(0, 1500) });
+      net.push({ url: u.slice(0, 220), status: r.status(), body: body.slice(0, 300) });
       if (/login\/email/.test(u)) log('NET', r.status(), u.slice(0, 100), body.slice(0, 400));
+      else if (/challenge-platform|turnstile/.test(u)) log('CF', r.status(), u.replace('https://challenges.cloudflare.com', '').slice(0, 130), body.slice(0, 80));
     }
   });
   page.on('console', m => { if (m.type() === 'error') log('console.err', m.text().slice(0, 200)); });
@@ -167,34 +183,55 @@ async function main() {
   await shot('02_email_filled.png');
   log('email typed');
 
-  // wait for turnstile token
+  // wait for turnstile token (with iframe text diagnostics + human-like clicks)
   let tsToken = '';
   const ts0 = Date.now();
-  let clickedIframe = false;
-  while (Date.now() - ts0 < 90000) {
+  let clicks = 0;
+  let lastFrameText = '';
+  let lastClickAt = 0;
+  const readTsFrames = async () => {
+    const out = [];
+    try {
+      for (const f of page.frames()) {
+        if (!f.url().includes('challenges.cloudflare.com')) continue;
+        let txt = '';
+        try { txt = await f.evaluate(() => document.body ? (document.body.innerText || '') : ''); } catch (e) { txt = 'e:' + String(e.message).slice(0, 40); }
+        let box = null;
+        try { const el = await f.frameElement(); box = await el.boundingBox(); } catch (e) {}
+        out.push({ url: f.url().slice(-70), txt: String(txt).replace(/\s+/g, ' ').slice(0, 200), box });
+      }
+    } catch (e) {}
+    return out;
+  };
+  while (Date.now() - ts0 < 120000) {
     tsToken = await page.evaluate(() => {
-      const e = document.querySelector('input[name="cf-turnstile-response"]');
+      const e = document.querySelector('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]');
       return e ? e.value : '';
     }).catch(() => '');
     if (tsToken && tsToken.length > 20) break;
-    if (!clickedIframe && Date.now() - ts0 > 12000) {
-      clickedIframe = true;
-      try {
-        const frames = page.frames().filter(f => f.url().includes('challenges.cloudflare.com'));
-        log('ts frames', frames.length, frames.map(f => f.url().slice(0, 80)));
-        for (const f of frames) {
-          const el = await f.frameElement();
-          const box = await el.boundingBox();
-          if (box && box.width > 50 && box.height > 20) {
-            await page.mouse.click(box.x + Math.min(30, box.width / 2), box.y + box.height / 2);
-            log('clicked ts iframe at', JSON.stringify(box));
-            break;
-          }
-        }
-      } catch (e) { log('iframe click err', e.message.slice(0, 120)); }
+    const el = Date.now() - ts0;
+    if (el % 4000 < 1100) {
+      const fr = await readTsFrames();
+      const sig = JSON.stringify(fr.map(x => x.txt + '|' + (x.box ? Math.round(x.box.width) + 'x' + Math.round(x.box.height) : 'no')));
+      if (sig !== lastFrameText) { lastFrameText = sig; log('ts frames', JSON.stringify(fr).slice(0, 500)); }
+      const vis = fr.find(x => x.box && x.box.width > 50 && x.box.height > 20);
+      if (vis && clicks < 3 && Date.now() - lastClickAt > 9000 && (clicks === 0 || el > 20000)) {
+        // human-like: move, small jitter, click on the checkbox area (left-center)
+        const cx = vis.box.x + Math.min(28, vis.box.width / 2);
+        const cy = vis.box.y + vis.box.height / 2;
+        await page.mouse.move(cx - 120, cy + 40, { steps: 12 }).catch(() => {});
+        await page.mouse.move(cx, cy, { steps: 14 }).catch(() => {});
+        await page.mouse.click(cx, cy).catch(() => {});
+        clicks++; lastClickAt = Date.now();
+        log('clicked ts iframe #' + clicks, JSON.stringify(vis.box));
+      }
     }
     await sleep(1000);
   }
+  const frEnd = await readTsFrames();
+  RESULT.tsFramesEnd = frEnd;
+  RESULT.tsClicks = clicks;
+  log('ts frames end', JSON.stringify(frEnd).slice(0, 600), 'clicks', clicks);
   RESULT.turnstile = { len: tsToken.length, prefix: tsToken.slice(0, 16), waitedMs: Date.now() - ts0 };
   log('turnstile token len', tsToken.length, 'waited', Date.now() - ts0);
   await shot('03_after_ts.png');
