@@ -120,7 +120,7 @@ async function main() {
     ({ chromium } = require(gp + '/playwright'));
   }
 
-  const launchArgs = ['--disable-blink-features=AutomationControlled', '--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl', '--window-size=1440,900'];
+  const launchArgs = ['--disable-blink-features=AutomationControlled', '--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl', '--window-size=1440,900', '--host-resolver-rules=MAP brunhild.challenges.cloudflare.com 104.18.16.146, MAP brunhild.challenges.cloudflare.com 104.18.17.146'];
   let browser = null, launchedWith = '';
   const tries = [
     ['channel:chrome-headed', { channel: 'chrome', headless: false, args: launchArgs }],
