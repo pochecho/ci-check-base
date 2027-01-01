@@ -148,11 +148,11 @@ async function main() {
   }
   await ctx.addInitScript(() => {
     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-    // wrap window.turnstile.render to capture page widget options + callbacks/error codes
-    let _ts;
-    const wrapTs = (v) => {
-      if (!v || v.__wrapped) return v;
+    // wrap window.turnstile.render once it appears (poll) to capture page widget options + callbacks/error codes
+    const wrapTs = () => {
       try {
+        const v = window.turnstile;
+        if (!v || v.__wrapped || typeof v.render !== 'function') return;
         const orig = v.render.bind(v);
         v.render = function (el, opts) {
           try {
@@ -171,11 +171,9 @@ async function main() {
         };
         v.__wrapped = true;
       } catch (e) {}
-      return v;
     };
-    try {
-      Object.defineProperty(window, 'turnstile', { configurable: true, get() { return _ts; }, set(v) { _ts = wrapTs(v); } });
-    } catch (e) {}
+    setInterval(wrapTs, 25);
+    window.addEventListener('load', wrapTs);
   });
   const page = await ctx.newPage();
   const net = [];
