@@ -148,6 +148,34 @@ async function main() {
   }
   await ctx.addInitScript(() => {
     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    // wrap window.turnstile.render to capture page widget options + callbacks/error codes
+    let _ts;
+    const wrapTs = (v) => {
+      if (!v || v.__wrapped) return v;
+      try {
+        const orig = v.render.bind(v);
+        v.render = function (el, opts) {
+          try {
+            const o = Object.assign({}, opts || {});
+            const oc = o.callback, oe = o['error-callback'], oec = o['expired-callback'], otc = o['timeout-callback'];
+            window.__tsW = window.__tsW || { errors: [] };
+            window.__tsW.opts = { sitekey: o.sitekey, appearance: o.appearance, theme: o.theme, size: o.size, action: o.action, cData: o.cData, language: o.language };
+            o.callback = (t) => { window.__tsW.token = t; window.__tsW.tokenAt = Date.now(); try { oc && oc(t); } catch (e) {} };
+            o['error-callback'] = (e) => { window.__tsW.errors.push(String(e)); try { oe && oe(e); } catch (err) {} };
+            o['timeout-callback'] = () => { window.__tsW.errors.push('timeout'); try { otc && otc(); } catch (err) {} };
+            o['expired-callback'] = () => { window.__tsW.expired = (window.__tsW.expired || 0) + 1; try { oec && oec(); } catch (err) {} };
+            const id = orig(el, o);
+            window.__tsW.id = id;
+            return id;
+          } catch (e) { window.__tsW = window.__tsW || { errors: [] }; window.__tsW.wrapErr = String(e); return orig(el, opts); }
+        };
+        v.__wrapped = true;
+      } catch (e) {}
+      return v;
+    };
+    try {
+      Object.defineProperty(window, 'turnstile', { configurable: true, get() { return _ts; }, set(v) { _ts = wrapTs(v); } });
+    } catch (e) {}
   });
   const page = await ctx.newPage();
   const net = [];
@@ -232,6 +260,8 @@ async function main() {
       const fr = await readTsFrames();
       const sig = JSON.stringify(fr.map(x => x.txt + '|' + (x.box ? Math.round(x.box.width) + 'x' + Math.round(x.box.height) + '@' + Math.round(x.box.x) + ',' + Math.round(x.box.y) : 'no')));
       if (sig !== lastFrameText) { lastFrameText = sig; log('ts frames', JSON.stringify(fr).slice(0, 500)); }
+      const tw = await page.evaluate(() => { const w = window.__tsW; if (!w) return null; return { opts: w.opts || null, id: w.id || null, tok: w.token ? w.token.length : 0, errs: w.errors || [], exp: w.expired || 0, wErr: w.wrapErr || null }; }).catch(() => null);
+      if (tw) { const tjs = JSON.stringify(tw); if (tjs !== lastTw) { lastTw = tjs; log('ts wrap', tjs.slice(0, 500)); } }
       const vis = fr.find(x => x.box && x.box.width > 50 && x.box.height > 20);
       if (vis && clicks < 4 && Date.now() - lastClickAt > 11000) {
         clicks++; lastClickAt = Date.now();
@@ -269,6 +299,30 @@ async function main() {
     RESULT.tsFrameHtml = htmls;
     log('ts frame html', JSON.stringify(htmls).slice(0, 1200));
   } catch (e) {}
+  // secondary diag: render an explicit widget with the page's exact sitekey (uppercase D) at the end
+  if (!tsToken) {
+    try {
+      await page.evaluate(() => {
+        window.__ts3 = { tokens: [], errors: [] };
+        const d = document.createElement('div');
+        d.id = 'myts_diag3';
+        d.style.cssText = 'position:fixed;left:20px;bottom:20px;z-index:99999;background:#111;padding:6px';
+        document.body.appendChild(d);
+        try {
+          window.__ts3.wid = window.turnstile.render('#myts_diag3', {
+            sitekey: '0x4AAAAAAC1ksDZJd9ksGuf7', appearance: 'always', theme: 'dark',
+            callback: (t) => window.__ts3.tokens.push(t),
+            'error-callback': (e) => window.__ts3.errors.push(String(e)),
+            'timeout-callback': () => window.__ts3.errors.push('timeout'),
+          });
+        } catch (e) { window.__ts3.errors.push('render:' + e.message); }
+      });
+      await sleep(20000);
+      const d3 = await page.evaluate(() => window.__ts3 || null);
+      RESULT.tsDiag3 = d3;
+      log('ts diag3', JSON.stringify(d3).slice(0, 400));
+    } catch (e) { log('diag3 err', String(e.message).slice(0, 120)); }
+  }
   RESULT.tsClicks = clicks;
   log('ts frames end', JSON.stringify(frEnd).slice(0, 600), 'clicks', clicks);
   RESULT.turnstile = { len: tsToken.length, prefix: tsToken.slice(0, 16), waitedMs: Date.now() - ts0 };
