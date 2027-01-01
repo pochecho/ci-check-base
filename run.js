@@ -188,6 +188,16 @@ async function main() {
     }
   });
   page.on('console', m => { if (m.type() === 'error') log('console.err', m.text().slice(0, 200)); });
+  const reqLog = [];
+  page.on('request', r => {
+    const u = r.url();
+    if (/challenges\.cloudflare\.com|captcha\.com/.test(u)) {
+      let pd = '';
+      try { pd = (r.postData() || '').slice(0, 200); } catch (e) {}
+      reqLog.push({ m: r.method(), u: u.replace('https://challenges.cloudflare.com', '').slice(0, 110), pd });
+    }
+  });
+  RESULT._reqLogRef = reqLog;
   page.on('framenavigated', f => { if (f === page.mainFrame()) log('nav', f.url().slice(0, 120)); });
   page.on('requestfailed', r => { const u = r.url(); if (/cloudflare|railway/.test(u)) log('REQFAIL', (r.failure() || {}).errorText || '', u.slice(0, 120)); });
 
@@ -297,15 +307,18 @@ async function main() {
     RESULT.tsFrameHtml = htmls;
     log('ts frame html', JSON.stringify(htmls).slice(0, 1200));
   } catch (e) {}
-  // control: does ANY Turnstile sitekey solve in this runner browser? (nopecha public demo, sitekey 0x4AAAAAAAA-1LUipBaoBpsG)
+  // control: does a REAL Turnstile sitekey solve in this runner browser? (nopecha demo, sitekey 0x4AAAAAAAA-1LUipBaoBpsG)
   if (!tsToken) {
     try {
       const p2 = await ctx.newPage();
       const c2 = [];
-      p2.on('console', m => { const t = m.text(); if (/token/i.test(t)) c2.push(t.slice(0, 160)); });
+      p2.on('console', m => { const t = m.text(); if (/token/i.test(t) && !/DUMMY/.test(t)) c2.push(t.slice(0, 160)); });
       await p2.goto('https://nopecha.com/demo/turnstile', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(e => log('nopecha nav err', String(e.message).slice(0, 80)));
-      await sleep(7000);
-      const fr2 = p2.frames().filter(f => f.url().includes('challenges.cloudflare.com'));
+      await sleep(4000);
+      await p2.evaluate(() => { const el = document.querySelector('#example-container0'); if (el) el.scrollIntoView({ block: 'center' }); }).catch(() => {});
+      await sleep(8000);
+      const findReal = async () => p2.frames().filter(f => f.url().includes('1LUipBaoBpsG'));
+      let fr2 = await findReal();
       const boxes = [];
       for (const f of fr2) {
         let box = null; try { const el = await f.frameElement(); box = await el.boundingBox(); } catch (e) {}
@@ -318,10 +331,13 @@ async function main() {
           await f.locator('body').click({ position: { x: 25, y: 32 }, timeout: 3000 }).catch(() => {});
         }
       }
-      await sleep(18000);
-      const resp = await p2.evaluate(() => Array.from(document.querySelectorAll('.response, [id*="response"], textarea')).map(e => (e.value || e.innerText || '').slice(0, 120)).filter(Boolean).slice(0, 6)).catch(() => []);
-      RESULT.nopecha = { frames: fr2.length, boxes: boxes.slice(0, 4), console: c2.slice(0, 6), resp };
-      log('nopecha', JSON.stringify(RESULT.nopecha).slice(0, 700));
+      await sleep(22000);
+      fr2 = await findReal();
+      const endFrames = [];
+      for (const f of fr2) { let txt = ''; try { txt = await f.evaluate(() => document.body ? document.body.innerText : ''); } catch (e) {} let box = null; try { const el = await f.frameElement(); box = await el.boundingBox(); } catch (e) {} endFrames.push({ url: f.url().slice(-70), txt: String(txt).replace(/\s+/g, ' ').slice(0, 120), box }); }
+      const resp = await p2.evaluate(() => Array.from(document.querySelectorAll('.response')).map(e => (e.innerText || '').slice(0, 120)).filter(Boolean).slice(0, 6)).catch(() => []);
+      RESULT.nopecha = { frames: fr2.length, boxes: boxes.slice(0, 4), console: c2.slice(0, 6), resp, endFrames: endFrames.slice(0, 3) };
+      log('nopecha', JSON.stringify(RESULT.nopecha).slice(0, 800));
       await p2.close().catch(() => {});
     } catch (e) { log('nopecha err', String(e.message).slice(0, 120)); }
   }
@@ -455,6 +471,7 @@ async function finish(browser, ctx, page, net, duck, loggedIn) {
     RESULT.storage = await ctx.storageState();
   } catch (e) { log('cookie err', e.message.slice(0, 100)); }
   RESULT.net = net.slice(-40);
+  if (RESULT._reqLogRef) { RESULT.reqLog = RESULT._reqLogRef.slice(-80); delete RESULT._reqLogRef; }
 
   const cookieTok = (RESULT.cookies_backboard || []).concat(RESULT.cookies_railway || []).find(c => c.name === 'token');
   const jwt = cookieTok ? cookieTok.value : '';
