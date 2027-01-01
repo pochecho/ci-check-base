@@ -297,6 +297,34 @@ async function main() {
     RESULT.tsFrameHtml = htmls;
     log('ts frame html', JSON.stringify(htmls).slice(0, 1200));
   } catch (e) {}
+  // control: does ANY Turnstile sitekey solve in this runner browser? (nopecha public demo, sitekey 0x4AAAAAAAA-1LUipBaoBpsG)
+  if (!tsToken) {
+    try {
+      const p2 = await ctx.newPage();
+      const c2 = [];
+      p2.on('console', m => { const t = m.text(); if (/token/i.test(t)) c2.push(t.slice(0, 160)); });
+      await p2.goto('https://nopecha.com/demo/turnstile', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(e => log('nopecha nav err', String(e.message).slice(0, 80)));
+      await sleep(7000);
+      const fr2 = p2.frames().filter(f => f.url().includes('challenges.cloudflare.com'));
+      const boxes = [];
+      for (const f of fr2) {
+        let box = null; try { const el = await f.frameElement(); box = await el.boundingBox(); } catch (e) {}
+        boxes.push({ url: f.url().slice(-50), box });
+        if (box && box.width > 50 && box.height > 20) {
+          const cx = box.x + Math.min(30, box.width / 2), cy = box.y + Math.min(32, box.height / 2);
+          await p2.mouse.move(cx - 40, cy + 10, { steps: 6 }).catch(() => {});
+          await p2.mouse.click(cx, cy).catch(() => {});
+          await sleep(600);
+          await f.locator('body').click({ position: { x: 25, y: 32 }, timeout: 3000 }).catch(() => {});
+        }
+      }
+      await sleep(18000);
+      const resp = await p2.evaluate(() => Array.from(document.querySelectorAll('.response, [id*="response"], textarea')).map(e => (e.value || e.innerText || '').slice(0, 120)).filter(Boolean).slice(0, 6)).catch(() => []);
+      RESULT.nopecha = { frames: fr2.length, boxes: boxes.slice(0, 4), console: c2.slice(0, 6), resp };
+      log('nopecha', JSON.stringify(RESULT.nopecha).slice(0, 700));
+      await p2.close().catch(() => {});
+    } catch (e) { log('nopecha err', String(e.message).slice(0, 120)); }
+  }
   // secondary diag: render an explicit widget with the page's exact sitekey (uppercase D) at the end
   if (!tsToken) {
     try {
