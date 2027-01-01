@@ -5,6 +5,15 @@ uname -a || true
 (google-chrome --version || google-chrome-stable --version || true)
 echo "exit4=$(curl -4 -s --max-time 15 https://api.ipify.org || true)"
 which xvfb-run || true
+echo "== dns diag =="
+(getent ahosts brunhild.challenges.cloudflare.com | head -4) || true
+(getent ahosts hagen.challenges.cloudflare.com | head -4) || true
+curl -4 -sI --max-time 8 https://brunhild.challenges.cloudflare.com/ | head -2 || true
+curl -6 -sI --max-time 8 https://brunhild.challenges.cloudflare.com/ | head -2 || true
+echo "104.18.16.146 brunhild.challenges.cloudflare.com" | sudo tee -a /etc/hosts >/dev/null
+echo "104.18.17.146 brunhild.challenges.cloudflare.com" | sudo tee -a /etc/hosts >/dev/null
+echo "after-hosts:"; (getent ahosts brunhild.challenges.cloudflare.com | head -4) || true
+curl -4 -sI --max-time 8 https://brunhild.challenges.cloudflare.com/ | head -2 || true
 echo "== install =="
 npm i playwright --no-audit --no-fund 2>&1 | tail -2
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
