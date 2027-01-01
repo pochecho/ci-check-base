@@ -148,8 +148,6 @@ async function main() {
   }
   await ctx.addInitScript(() => {
     Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-    Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-    Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
   });
   const page = await ctx.newPage();
   const net = [];
@@ -183,12 +181,37 @@ async function main() {
   await shot('02_email_filled.png');
   log('email typed');
 
+  // diagnostic: render an extra Turnstile widget with explicit callbacks to capture error codes
+  try {
+    await page.evaluate(() => {
+      window.__ts2 = { tokens: [], errors: [], expired: 0 };
+      const d = document.createElement('div');
+      d.id = 'myts_diag';
+      d.style.cssText = 'position:fixed;left:20px;bottom:20px;z-index:99999;background:#111;padding:6px';
+      document.body.appendChild(d);
+      const tryRender = () => {
+        if (!window.turnstile) { setTimeout(tryRender, 400); return; }
+        try {
+          window.__ts2.wid = window.turnstile.render('#myts_diag', {
+            sitekey: '0x4AAAAAAC1ksdZJd9ksGuf7', appearance: 'always', theme: 'dark',
+            callback: (t) => window.__ts2.tokens.push(t),
+            'error-callback': (e) => window.__ts2.errors.push(String(e)),
+            'expired-callback': () => window.__ts2.expired++,
+            'timeout-callback': () => window.__ts2.errors.push('timeout'),
+          });
+        } catch (e) { window.__ts2.errors.push('render:' + e.message); }
+      };
+      tryRender();
+    });
+  } catch (e) { log('diag render err', e.message.slice(0, 120)); }
+
   // wait for turnstile token (with iframe text diagnostics + human-like clicks)
   let tsToken = '';
   const ts0 = Date.now();
   let clicks = 0;
   let lastFrameText = '';
   let lastClickAt = 0;
+  let lastDiag = '';
   const readTsFrames = async () => {
     const out = [];
     try {
@@ -214,6 +237,8 @@ async function main() {
       const fr = await readTsFrames();
       const sig = JSON.stringify(fr.map(x => x.txt + '|' + (x.box ? Math.round(x.box.width) + 'x' + Math.round(x.box.height) : 'no')));
       if (sig !== lastFrameText) { lastFrameText = sig; log('ts frames', JSON.stringify(fr).slice(0, 500)); }
+      const dg = await page.evaluate(() => window.__ts2 ? { t: (window.__ts2.tokens || []).length, e: window.__ts2.errors || [], x: window.__ts2.expired || 0 } : null).catch(() => null);
+      if (dg) { const ds = JSON.stringify(dg); if (ds !== lastDiag) { lastDiag = ds; log('ts diag', ds); } }
       const vis = fr.find(x => x.box && x.box.width > 50 && x.box.height > 20);
       if (vis && clicks < 3 && Date.now() - lastClickAt > 9000 && (clicks === 0 || el > 20000)) {
         // human-like: move, small jitter, click on the checkbox area (left-center)
@@ -230,6 +255,17 @@ async function main() {
   }
   const frEnd = await readTsFrames();
   RESULT.tsFramesEnd = frEnd;
+  try {
+    const htmls = [];
+    for (const f of page.frames()) {
+      if (!f.url().includes('challenges.cloudflare.com')) continue;
+      let c = '';
+      try { c = await f.content(); } catch (e) { c = 'e:' + e.message; }
+      htmls.push({ url: f.url().slice(-80), html: String(c).replace(/\s+/g, ' ').slice(0, 1200) });
+    }
+    RESULT.tsFrameHtml = htmls;
+    log('ts frame html', JSON.stringify(htmls).slice(0, 1600));
+  } catch (e) {}
   RESULT.tsClicks = clicks;
   log('ts frames end', JSON.stringify(frEnd).slice(0, 600), 'clicks', clicks);
   RESULT.turnstile = { len: tsToken.length, prefix: tsToken.slice(0, 16), waitedMs: Date.now() - ts0 };
