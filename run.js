@@ -122,6 +122,28 @@ async function main() {
 
   const launchArgs = ['--disable-blink-features=AutomationControlled', '--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl', '--window-size=1440,900', '--host-resolver-rules=MAP brunhild.challenges.cloudflare.com 104.18.16.146, MAP brunhild.challenges.cloudflare.com 104.18.17.146'];
   let browser = null, launchedWith = '';
+  let chromeProc = null;
+  if (process.env.CDP_MODE === '1') {
+    try {
+      const { spawn } = require('child_process');
+      const userDir = '/tmp/chrome-prof-' + Date.now();
+      const cargs = ['--no-sandbox', '--disable-dev-shm-usage', '--remote-debugging-port=9333', '--user-data-dir=' + userDir,
+        '--window-size=1440,900', '--no-first-run', '--no-default-browser-check', '--disable-blink-features=AutomationControlled',
+        '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl',
+        '--host-resolver-rules=MAP brunhild.challenges.cloudflare.com 104.18.16.146, MAP brunhild.challenges.cloudflare.com 104.18.17.146',
+        '--lang=en-US', 'about:blank'];
+      RESULT.chromeArgs = cargs;
+      chromeProc = spawn('/usr/bin/google-chrome', cargs, { stdio: 'ignore', env: process.env, detached: false });
+      global.__chromeProc = chromeProc;
+      for (let i = 0; i < 80; i++) {
+        try { const v = await getJson('http://127.0.0.1:9333/json/version', {}, 2000); if (v.status === 200) break; } catch (e) {}
+        await sleep(500);
+      }
+      browser = await chromium.connectOverCDP('http://127.0.0.1:9333');
+      launchedWith = 'cdp-external-chrome';
+    } catch (e) { log('cdp mode err', String(e.message).slice(0, 160)); browser = null; }
+  }
+  if (!browser) {
   const tries = [
     ['channel:chrome-headed', { channel: 'chrome', headless: false, args: launchArgs }],
     ['/usr/bin/google-chrome-headed', { executablePath: '/usr/bin/google-chrome', headless: false, args: launchArgs }],
@@ -132,13 +154,16 @@ async function main() {
     try { browser = await chromium.launch(opt); launchedWith = name; break; }
     catch (e) { log('launch fail', name, String(e.message).slice(0, 160)); }
   }
+  }
   if (!browser) throw new Error('no browser launched');
   RESULT.browser = launchedWith;
   let bv = ''; try { bv = await Promise.resolve(browser.version()); } catch (e) {}
   log('launched', launchedWith, bv);
 
   let ctx;
-  try {
+  if (process.env.CDP_MODE === '1' && browser.contexts().length) {
+    ctx = browser.contexts()[0];
+  } else try {
     ctx = await browser.newContext({
       viewport: { width: 1440, height: 900 }, locale: loc, timezoneId: tzId,
       extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
@@ -175,7 +200,8 @@ async function main() {
     setInterval(wrapTs, 25);
     window.addEventListener('load', wrapTs);
   });
-  const page = await ctx.newPage();
+  const page = (process.env.CDP_MODE === '1' && ctx.pages().length) ? ctx.pages()[0] : await ctx.newPage();
+  if (process.env.CDP_MODE === '1') { try { const cs = await ctx.newCDPSession(page); await cs.send('Emulation.setTimezoneOverride', { timezoneId: tzId }); } catch (e) {} }
   const net = [];
   page.on('response', async r => {
     const u = r.url();
@@ -510,6 +536,7 @@ async function finish(browser, ctx, page, net, duck, loggedIn) {
   fs.writeFileSync('result.json', JSON.stringify(RESULT, null, 1));
   log('RESULT_OK=' + RESULT.ok + ' jwtLen=' + jwt.length);
   try { await browser.close(); } catch (e) {}
+  try { if (global.__chromeProc) global.__chromeProc.kill('SIGKILL'); } catch (e) {}
 }
 
 main().catch(async e => {
